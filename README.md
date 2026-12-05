@@ -1,5 +1,7 @@
 # Doppler Agent Relay plugins
 
+<img src="plugins/doppler-agent-relay/assets/relay.png" width="80" height="80" alt="Doppler Agent Relay icon">
+
 One skill for Claude Code, Codex, and Antigravity. Once installed, an agent can discover it when a cloud job needs a subscription token. It runs the [relay script](https://github.com/Sageder/doppler-agent-relay/blob/aff668a56b34a073022b0b0b280c0c869670eff3/relay_auth.py) bundled at that exact revision. All three clients use the same file.
 
 ## Install

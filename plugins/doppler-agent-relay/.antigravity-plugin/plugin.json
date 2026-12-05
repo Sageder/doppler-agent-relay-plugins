@@ -1,10 +1,11 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "doppler-agent-relay",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Get a subscription token from Doppler when a cloud job needs Claude Code, Codex, or Antigravity credentials.",
   "author": {
     "name": "Clemens Sageder"
   },
-  "displayName": "Doppler Agent Relay"
+  "displayName": "Doppler Agent Relay",
+  "logo": "assets/relay.png"
 }
