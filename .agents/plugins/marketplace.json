@@ -1,0 +1,20 @@
+{
+  "name": "sageder-relay",
+  "interface": {
+    "displayName": "Sageder Relay"
+  },
+  "plugins": [
+    {
+      "name": "doppler-agent-relay",
+      "source": {
+        "source": "local",
+        "path": "./plugins/doppler-agent-relay"
+      },
+      "category": "Developer Tools",
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      }
+    }
+  ]
+}

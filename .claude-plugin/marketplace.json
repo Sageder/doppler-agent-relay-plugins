@@ -1,0 +1,16 @@
+{
+  "name": "sageder-relay",
+  "owner": {
+    "name": "Clemens Sageder"
+  },
+  "plugins": [
+    {
+      "name": "doppler-agent-relay",
+      "description": "Get a subscription token from Doppler when a cloud job needs Claude Code, Codex, or Antigravity credentials.",
+      "source": "./plugins/doppler-agent-relay"
+    }
+  ],
+  "metadata": {
+    "description": "Personal plugins for using the Doppler Agent Relay."
+  }
+}

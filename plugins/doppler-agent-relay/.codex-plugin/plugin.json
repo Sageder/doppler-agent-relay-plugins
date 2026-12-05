@@ -1,0 +1,14 @@
+{
+  "name": "doppler-agent-relay",
+  "version": "1.0.0",
+  "description": "Get a subscription token from Doppler when a cloud job needs Claude Code, Codex, or Antigravity credentials.",
+  "author": {
+    "name": "Clemens Sageder"
+  },
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Doppler Agent Relay",
+    "shortDescription": "Get a subscription token from Doppler when a cloud job needs Claude Code, Codex, or Antigravity credentials.",
+    "category": "Developer Tools"
+  }
+}
