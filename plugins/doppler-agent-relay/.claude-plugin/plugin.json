@@ -1,6 +1,6 @@
 {
   "name": "doppler-agent-relay",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Get a subscription token from Doppler when a cloud job needs Claude Code, Codex, or Antigravity credentials.",
   "author": {
     "name": "Clemens Sageder"

@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -45,11 +45,18 @@ def request(url, token, body=None, timeout=40, *, read_json=True):
 
 
 def settings():
+    """Return the relay host's URL and credential, or (None, None) when no host is configured."""
     token = os.environ.get("DOPPLER_TOKEN")
     if not token:
         raise RuntimeError("The host must supply DOPPLER_TOKEN at runtime.")
     endpoint = DOPPLER + "secrets/download"
-    config = request(endpoint + "?format=json&secrets=AGENT_BROKER_URL,AGENT_BROKER_TOKEN", token)
+    names = "AGENT_BROKER_URL,AGENT_BROKER_TOKEN,DOPPLER_PROJECT,DOPPLER_CONFIG"
+    config = request(endpoint + "?format=json&secrets=" + names, token)
+    for key in ("DOPPLER_PROJECT", "DOPPLER_CONFIG"):
+        if config.get(key):
+            os.environ.setdefault(key, config[key])
+    if not config.get("AGENT_BROKER_URL"):
+        return None, None
     url = config["AGENT_BROKER_URL"].rstrip("/")
     address = urlsplit(url)
     if address.scheme != "https" or not address.hostname or address.username or address.password or address.query or address.fragment:
@@ -57,13 +64,44 @@ def settings():
     return url, config["AGENT_BROKER_TOKEN"]
 
 
-def fetch(provider):
+def fetch(provider, login=False):
     url, credential = settings()
-    result = request(url + "/token", credential, {"provider": provider}, timeout=120)
+    if url is None:
+        return local(provider, login)
+    body = {"provider": provider, "login": True} if login else {"provider": provider}
+    result = request(url + "/token", credential, body, timeout=120)
+    if login:
+        value = result.get("login")
+        if not isinstance(value, str) or not valid(provider, value, consumer=True):
+            raise RuntimeError("The relay host did not return a login. Update the host to this version.")
+        return value
     value = result["access_token"]
     if not isinstance(value, str) or not value or any(c.isspace() for c in value):
         raise RuntimeError("The relay returned an invalid access token.")
     return value
+
+
+def local(provider, login=False):
+    """No relay host: refresh here when needed and write the rotated login back to Doppler."""
+    for key in ("DOPPLER_PROJECT", "DOPPLER_CONFIG"):
+        if not os.environ.get(key):
+            raise RuntimeError("Missing " + key)
+    os.umask(0o077)
+    default = Path.home() / ".local/state/doppler-agent-relay"
+    state = Path(os.environ.get("AGENT_STATE_DIR") or default).resolve()
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return Relay(state, probe_write=True).token(provider, login)
+
+
+def consumer_login(raw):
+    """The Codex login without its refresh token, so the consumer can never rotate the grant.
+
+    last_refresh is reset so Codex does not try an early refresh it cannot complete.
+    """
+    obj = json.loads(raw)
+    obj["tokens"]["refresh_token"] = ""
+    obj["last_refresh"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return json.dumps(obj)
 
 
 def doppler(name, value=None):
@@ -75,7 +113,7 @@ def doppler(name, value=None):
     request(DOPPLER + "secrets", token, dict(scope, secrets={name: value}), timeout=15, read_json=False)
 
 
-def valid(provider, raw):
+def valid(provider, raw, consumer=False):
     if not isinstance(raw, str) or len(raw) > 128_000:
         return False
     try:
@@ -86,9 +124,10 @@ def valid(provider, raw):
         return False
     if provider == "codex":
         token = obj.get("tokens")
+        needed = ("access_token", "id_token") if consumer else ("access_token", "refresh_token", "id_token")
         return (obj.get("auth_mode") in (None, "chatgpt") and
                 isinstance(token, dict) and all(isinstance(token.get(k), str) and token[k]
-                for k in ("access_token", "refresh_token", "id_token")))
+                for k in needed))
     token = obj.get("token", obj)
     return isinstance(token, dict) and isinstance(token.get("refresh_token"), str) and bool(token["refresh_token"])
 
@@ -200,7 +239,8 @@ def refresh(provider, raw, directory):
     # Only the staged login and native CLI participate in the refresh.
     env = {k: v for k, v in os.environ.items() if k in (
         "PATH", "LANG", "LC_ALL", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
-        "https_proxy", "http_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")}
+        "https_proxy", "http_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS", "CODEX_CA_CERTIFICATE")}
     env["HOME"] = str(directory)
     if provider == "codex":
         path = directory / "auth.json"
@@ -228,11 +268,13 @@ def sync_directory(path):
 
 
 class Relay:
-    def __init__(self, state):
+    def __init__(self, state, probe_write=False):
         self.state = state
+        self.probe_write = probe_write
         self.locks = {provider: threading.Lock() for provider in PROVIDERS}
 
-    def token(self, provider):
+    def token(self, provider, login=False):
+        """The provider's access token, or with login=True the Codex login without its refresh token."""
         name = PROVIDERS[provider]
         with self.locks[provider]:
             raw = doppler(name)
@@ -240,9 +282,9 @@ class Relay:
                 if not isinstance(raw, str) or not raw or any(c.isspace() for c in raw):
                     raise RelayError("Invalid Claude setup token in Doppler.")
                 return raw
-            return self.oauth_token(provider, name, raw)
+            return self.oauth_token(provider, name, raw, login)
 
-    def oauth_token(self, provider, name, raw):
+    def oauth_token(self, provider, name, raw, login=False):
         if not valid(provider, raw):
             raise RelayError("Invalid OAuth JSON in Doppler.")
         staging = self.state / provider
@@ -252,7 +294,14 @@ class Relay:
                 raise RelayError(f"Interrupted {provider} refresh. See README recovery instructions.")
             token = access_token(provider, raw)
             if token:
-                return token
+                return consumer_login(raw) if login else token
+            if self.probe_write:
+                # Refreshing rotates the grant, so prove the write-back will work first.
+                try:
+                    doppler("AGENT_RELAY_REFRESH_ATTEMPT", datetime.now().astimezone().isoformat())
+                except HTTPError as exc:
+                    raise RelayError(f"DOPPLER_TOKEN cannot write to Doppler (HTTP {exc.code}). "
+                                     "Use a read/write token or a relay host.") from None
             staging.mkdir(mode=0o700)
             sync_directory(self.state)
             try:
@@ -286,7 +335,7 @@ class Relay:
         token = access_token(provider, updated)
         if not token:
             raise RelayError(f"{provider} returned an expired or unreadable access token.")
-        return token
+        return consumer_login(updated) if login else token
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -313,18 +362,19 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 1024:
                 raise ValueError
-            provider = json.loads(self.rfile.read(length))["provider"]
-            if not isinstance(provider, str) or provider not in PROVIDERS:
+            body = json.loads(self.rfile.read(length))
+            provider, login = body["provider"], body.get("login") is True
+            if not isinstance(provider, str) or provider not in PROVIDERS or (login and provider != "codex"):
                 raise ValueError
         except (ValueError, TypeError, KeyError, OSError):
             return self.reply(400, {"error": "Expected a supported provider."})
         try:
-            token = self.server.relay.token(provider)
+            token = self.server.relay.token(provider, login)
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
             detail = str(exc) if isinstance(exc, RelayError) else type(exc).__name__
             print(f"{provider} token request failed ({detail}).", file=sys.stderr)
             return self.reply(503, {"error": "Token unavailable. Check the relay host and its state directory."})
-        self.reply(200, {"access_token": token})
+        self.reply(200, {"login": token} if login else {"access_token": token})
 
 
 def serve():
@@ -348,10 +398,12 @@ def main():
         agy_refresh(Path(sys.argv[2]))
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=[*PROVIDERS, "serve"])
+    parser.add_argument("command", choices=[*PROVIDERS, "codex-login", "serve"])
     command = parser.parse_args().command
     if command == "serve":
         serve()
+    elif command == "codex-login":
+        print(fetch("codex", login=True))
     else:
         print(fetch(command))
 
